@@ -1,0 +1,71 @@
+meta:
+  name: "钱排分院本地监控默认"
+  description: "钱排分院：第三方SCP已配置，本地目录监控，嵌套结构为 年月/StudyUID/SeriesUID"
+  created_at: "2026-05-21"
+  updated_at: "2026-05-21"
+
+identity: "branch"
+branch_id: QP001
+branch_name: "钱排"
+
+cloud_sync:
+  enabled: true
+  api_url: "https://desktop-kqraioh.tail602387.ts.net"
+  upload_token: "MKlatqwrV1xuutUuONulGofdy2WX-AOys9Qmalbei3A"
+  branch_id: "QP001"
+  branch_name: "钱排"
+  sync_interval: 60
+  timeout: 15
+
+data_source:
+  mode: "local_watch"
+  scp_config:
+    ae_title: ""
+    port: 0
+
+study_detection:
+  trigger: "file"
+  file_extensions: [".dcm", ".ima", ".img"]
+  pattern: "{*}/{study_uid}/{series_uid}"
+  placeholder_rules:
+    date_dir:
+      formats: ["%Y年%m月", "%Y%m", "%Y-%m"]
+      description: "年月目录，如2025年9月"
+    study_uid:
+      regex: '^\d+(?:\.\d+)+$'
+      description: "DICOM StudyInstanceUID格式"
+  dicom_location: "direct"
+
+stability_check:
+  method: "file_mtime"
+  interval_seconds: 5
+  max_wait_seconds: 60
+  stable_count_required: 3
+  scope: "file"
+
+data_processing:
+  series_filter:
+    keywords:
+      SeriesDescription:
+        include: ["stnd", "standard", "axial", "chest", "lung", "head", "brain", "胸部", "颅脑", "脑部"]
+        exclude: ["spine", "abdomen", "localizer", "scout", "topo", "reference", "剂量报告", "dose"]
+      StudyDescription:
+        include: []
+        exclude: ["abdomen", "spine"]
+      ProtocolName:
+        include: ["CHEST", "LUNG", "HEAD", "BRAIN"]
+        exclude: ["LOCALIZER", "SCOUT", "REF"]
+      BodyPartExamined:
+        include: ["CHEST", "LUNG", "HEAD", "BRAIN"]
+        exclude: []
+    min_slice_count: 10
+    slice_thickness_range: [0.5, 5.0]
+    require_axial: true
+    image_type_exclude: ["LOCALIZER", "SCOUT", "DERIVED"]
+  selection_strategy:
+    priority: "axial_first"
+    final_key: "slice_count"
+
+scan_dir: C:/Users/lkx/Desktop/钱排扫描目录  # "F:/PACS图像储存/CT"
+# 自动评估模式：true=自动（不弹对话框），false=手动（弹对话框）
+auto_evaluate: true
