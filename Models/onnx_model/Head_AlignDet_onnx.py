@@ -4,7 +4,8 @@
 """
 import albumentations as A
 import os
-from AppV3_Xinyi.Transforms import MIP, fix_data_format, ensure_channel_dim, to_chw
+# from AppV3_Xinyi.Transforms import MIP, fix_data_format, ensure_channel_dim, to_chw
+from AppV4_Cloud.Transforms import MIP, fix_data_format, ensure_channel_dim, to_chw
 import numpy as np
 import onnxruntime
 import cv2
