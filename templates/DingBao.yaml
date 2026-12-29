@@ -1,0 +1,71 @@
+# templates/DingBao.yaml
+meta:
+  name: "丁堡分院本地监控默认"
+  description: "丁堡分院：本地目录监控，结构为 日期(YYYYMMDD)/检查号，DICOM直接放在Study目录下，所有Series平铺"
+  created_at: "2026-06-09"
+  updated_at: "2026-06-09"
+
+identity: "branch"
+branch_name: "丁堡"
+
+cloud_sync:
+  enabled: true
+  host: ""
+  port: 3306
+  user: "DingBao"            # ← 丁堡独立账号
+  password: ""
+  database: "qc_db"
+  sync_interval: 300
+  timeout: 10
+
+data_source:
+  mode: "local_watch"
+  scp_config:
+    ae_title: ""
+    port: 0
+
+study_detection:
+  trigger: "file"
+  file_extensions: [".dcm", ".ima", ".img"]
+  pattern: "{date_dir}/{study_id}"
+  placeholder_rules:
+    date_dir:
+      formats: ["%Y%m%d"]
+      description: "日期目录，如20250202"
+      regex: '^\d{8}$'
+    study_id:
+      regex: '^\d{5,6}$'
+      description: "检查号/流水号，5-6位数字"
+  dicom_location: "direct"
+
+stability_check:
+  method: "file_mtime"
+  interval_seconds: 5
+  max_wait_seconds: 60
+  stable_count_required: 1
+  scope: "file"
+
+data_processing:
+  series_filter:
+    keywords:
+      SeriesDescription:
+        include: ["stnd", "standard", "axial", "chest", "lung", "head", "brain", "胸部", "颅脑", "脑部"]
+        exclude: ["spine", "abdomen", "localizer", "scout", "topo", "reference", "剂量报告", "dose"]
+      StudyDescription:
+        include: []
+        exclude: ["abdomen", "spine"]
+      ProtocolName:
+        include: ["CHEST", "LUNG", "HEAD", "BRAIN"]
+        exclude: ["LOCALIZER", "SCOUT", "REF"]
+      BodyPartExamined:
+        include: ["CHEST", "LUNG", "HEAD", "BRAIN"]
+        exclude: []
+    min_slice_count: 10
+    slice_thickness_range: [0.5, 5.0]
+    require_axial: true
+    image_type_exclude: ["LOCALIZER", "SCOUT", "DERIVED"]
+  selection_strategy:
+    priority: "axial_first"
+    final_key: "slice_count"
+
+scan_dir: "D:/Images/CT"
