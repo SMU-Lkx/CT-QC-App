@@ -2,7 +2,15 @@
 __pycache__/
 *.pyc
 *.pyo
+*.db
 venv/
 .venv/
 *.egg-info/
+build/
+dist/
+*.zip
+*log/
 logs/
+crash_stats*.csv
+*.pth
+*.pt
