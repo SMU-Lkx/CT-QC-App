@@ -9,3 +9,5 @@ logs/
 AortaSubsystem.md
 change.md
 Relevant code
+aorta_classification
+aorta_segmentation

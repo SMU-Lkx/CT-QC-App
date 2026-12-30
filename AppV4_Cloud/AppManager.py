@@ -118,6 +118,8 @@ from ImgProcessor import HEAD_ModelProcessThread, CHEST_ModelProcessThread
 from AppV4_Cloud.SettingsDialog import SettingsDialog   # AppV4_Cloud 不用绝对导入会导入AppV3的
 # 云端同步模块（分院用）
 from CloudSyncManager import CloudSyncManager
+# 主动脉夹层诊断分系统后台协调器
+from AortaSubsystem import AortaSubsystem
 
 
 faulthandler.enable()
@@ -214,6 +216,9 @@ class AppManager(QMainWindow):
         except Exception:
             self.silent_mode = False
         logging.info(f"[AppManager] 静默模式: {'开启' if self.silent_mode else '关闭'}")
+
+        # 主动脉夹层诊断分系统后台协调器（CHEST 质控完成后触发后台分割）
+        self.aorta_subsystem = AortaSubsystem(self)
 
         # 对话框管理器
         self.dialog_manager = DialogManager(parent=None)
@@ -386,6 +391,13 @@ class AppManager(QMainWindow):
 
         self.data_manager.metadata = clean_metadata
 
+        # CHEST 数据：质控逻辑结束后异步触发主动脉分割（静默/非静默模式均触发）
+        try:
+            if determine_body_part(self.data_manager.metadata) == 'CHEST':
+                self._trigger_aorta_background_segmentation()
+        except Exception as e:
+            logging.error(f"[AppManager-show_results] 触发主动脉后台分割异常: {e}")
+
         # 静默模式：跳过UI展示，只保存数据库和日志
         if getattr(self, 'silent_mode', False):
             logging.info("[AppManager-show_results] 静默模式：跳过UI展示，仅记录结果")
@@ -531,6 +543,35 @@ class AppManager(QMainWindow):
 
             # 更新结果表格
             self.ui_manager.ui_window.result_widget.fill_results_table(results)
+
+    def _trigger_aorta_background_segmentation(self):
+        """将当前 CHEST 病例提交给主动脉分系统后台分割队列"""
+        aorta_subsystem = getattr(self, 'aorta_subsystem', None)
+        if aorta_subsystem is None:
+            return
+
+        metadata = self.data_manager.metadata or {}
+        study_uid = (
+            metadata.get('StudyInstanceUID')
+            or getattr(self, 'current_study_uid', None)
+            or getattr(self.data_manager, 'current_study_uid', None)
+            or ''
+        )
+        study_dir = (
+            getattr(self.data_manager, 'current_study_dir', None)
+            or getattr(self, 'current_study_dir', None)
+        )
+        file_list = (
+            getattr(self.data_manager, 'current_file_list', None)
+            or getattr(self, 'current_file_list', None)
+            or []
+        )
+        aorta_subsystem.on_chest_qc_finished(
+            study_uid=str(study_uid),
+            study_dir=study_dir,
+            file_list=list(file_list) if file_list else None,
+            metadata=metadata,
+        )
 
     def _enqueue_cloud_sync(self, metadata):
         """
@@ -822,6 +863,10 @@ class AppManager(QMainWindow):
         if hasattr(self, 'result_timer') and self.result_timer is not None:
             self.result_timer.stop()
             logging.info("[AppManager] 结果轮询定时器已停止")
+
+        #  停止主动脉后台分割协调器
+        if getattr(self, 'aorta_subsystem', None):
+            self.aorta_subsystem.stop()
 
         #  停止云端同步线程
         if self.cloud_sync_manager:

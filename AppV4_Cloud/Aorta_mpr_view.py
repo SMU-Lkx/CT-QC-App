@@ -9,6 +9,7 @@ from PyQt5.QtCore import Qt, pyqtSignal, QPointF, QPoint
 from PyQt5.QtGui import QImage, QPixmap, QPainter, QPen, QWheelEvent, QTransform, QMouseEvent, QFont, QColor
 from PyQt5.QtWidgets import QWidget, QSizePolicy, QSlider, QLabel
 import math
+from StyleManager import slice_slider_style_V
 
 # 为 OpenCV 4.x/5.x 补回旧常量
 if not hasattr(cv2, 'CV_8U'):
@@ -292,13 +293,16 @@ class MPRView(QWidget):
             return None, None
 
         if self.plane == 'axi':
-            norm_x = (vx + 0.5) / self.data.shape[2]
-            norm_y = (vy + 0.5) / self.data.shape[1]
+            # 轴位切片显示经过 fliplr + flipud，屏幕 X/Y 方向均与体素索引相反
+            norm_x = 1.0 - (vx + 0.5) / self.data.shape[2]
+            norm_y = 1.0 - (vy + 0.5) / self.data.shape[1]
         elif self.plane == 'sag':
-            norm_x = (vy + 0.5) / self.data.shape[1]
+            # 矢状面切片显示经过 fliplr + flipud，屏幕 X(Y轴) 与体素 Y 相反，屏幕 Y(Z轴) 与体素 Z 相反
+            norm_x = 1.0 - (vy + 0.5) / self.data.shape[1]
             norm_y = 1.0 - (vz + 0.5) / self.data.shape[0]
         elif self.plane == 'cor':
-            norm_x = (vx + 0.5) / self.data.shape[2]
+            # 冠状面切片显示经过 fliplr + flipud，屏幕 X(X轴) 与体素 X 相反，屏幕 Y(Z轴) 与体素 Z 相反
+            norm_x = 1.0 - (vx + 0.5) / self.data.shape[2]
             norm_y = 1.0 - (vz + 0.5) / self.data.shape[0]
         else:
             return None, None
@@ -365,15 +369,15 @@ class MPRView(QWidget):
         size = np.array(self.data.shape)
 
         if self.plane == 'axi':
-            x = int(np.clip(norm_x * size[2], 0, size[2] - 1))
-            y = int(np.clip(norm_y * size[1], 0, size[1] - 1))
+            x = size[2] - 1 - int(np.clip(norm_x * size[2], 0, size[2] - 1))
+            y = size[1] - 1 - int(np.clip(norm_y * size[1], 0, size[1] - 1))
             z = self.idx
         elif self.plane == 'sag':
             x = self.idx
-            y = int(np.clip(norm_x * size[1], 0, size[1] - 1))
+            y = size[1] - 1 - int(np.clip(norm_x * size[1], 0, size[1] - 1))
             z = size[0] - 1 - int(np.clip(norm_y * size[0], 0, size[0] - 1))
         elif self.plane == 'cor':
-            x = int(np.clip(norm_x * size[2], 0, size[2] - 1))
+            x = size[2] - 1 - int(np.clip(norm_x * size[2], 0, size[2] - 1))
             y = self.idx
             z = size[0] - 1 - int(np.clip(norm_y * size[0], 0, size[0] - 1))
         else:
@@ -472,7 +476,58 @@ class SingleView(QWidget):
         # 原始图像（用于缩放平移）
         self.original_pixmap = None
 
+        # 右侧切片滑块（与主系统单视图一致）
+        self.slider = QSlider(Qt.Vertical)
+        self.slider.setStyleSheet(slice_slider_style_V())
+        self.slider.setRange(0, 0)
+        self.slider.setValue(0)
+        self.slider.setInvertedAppearance(True)
+        self.slider.valueChanged.connect(self._on_slider_changed)
+
         self.setFocusPolicy(Qt.StrongFocus)
+
+    def _slider_max_index(self):
+        if self.data is None:
+            return 0
+        if self.plane == 'axi':
+            return max(0, self.data.shape[0] - 1)
+        if self.plane == 'sag':
+            return max(0, self.data.shape[2] - 1)
+        if self.plane == 'cor':
+            return max(0, self.data.shape[1] - 1)
+        return 0
+
+    def _sync_slider(self):
+        """同步滑块范围与当前切片索引（不触发信号）"""
+        max_idx = self._slider_max_index()
+        self.slider.blockSignals(True)
+        self.slider.setRange(0, max_idx)
+        self.slider.setValue(max(0, min(int(self.idx), max_idx)))
+        self.slider.blockSignals(False)
+
+    def _update_crosshair_for_slice(self, new_idx):
+        if self.crosshair_pos is None:
+            return
+        if self.plane == 'axi':
+            self.crosshair_pos = [new_idx, self.crosshair_pos[1], self.crosshair_pos[2]]
+        elif self.plane == 'cor':
+            self.crosshair_pos = [self.crosshair_pos[0], new_idx, self.crosshair_pos[2]]
+        elif self.plane == 'sag':
+            self.crosshair_pos = [self.crosshair_pos[0], self.crosshair_pos[1], new_idx]
+
+    def _on_slider_changed(self, value):
+        """拖动右侧滑块切换切片，保留当前缩放/平移状态"""
+        if self.data is None:
+            return
+        if value == self.idx:
+            return
+        max_idx = self._slider_max_index()
+        if value < 0 or value > max_idx:
+            return
+        self.idx = value
+        self._update_crosshair_for_slice(value)
+        self.slice_index_changed.emit(self.plane, value)
+        self.update()
 
     def set_window_info(self, ww, wl):
         self.window_width = ww
@@ -490,10 +545,10 @@ class SingleView(QWidget):
         self.idx = idx
         self.mask_3D = mask_3D
         self._stretch_ratio = 1.0
-        self._scale = 1.0
 
         if np_slice is None or np_slice.size == 0:
             self._pixmap = QPixmap()
+            self._sync_slider()
             self.update()
             return
 
@@ -510,6 +565,7 @@ class SingleView(QWidget):
         self._pixmap = QPixmap.fromImage(qimg)
         self.original_pixmap = QPixmap.fromImage(qimg)
 
+        self._sync_slider()
         self.update()
 
     def setMouseMode(self, mode):
@@ -550,15 +606,15 @@ class SingleView(QWidget):
 
         sz, sy, sx = self.data.shape
         if self.plane == 'axi':
-            x = int(np.clip(nx * sx, 0, sx - 1))
-            y = int(np.clip(ny * sy, 0, sy - 1))
+            x = sx - 1 - int(np.clip(nx * sx, 0, sx - 1))
+            y = sy - 1 - int(np.clip(ny * sy, 0, sy - 1))
             z = self.idx
         elif self.plane == 'sag':
-            y = int(np.clip(nx * sy, 0, sy - 1))
+            y = sy - 1 - int(np.clip(nx * sy, 0, sy - 1))
             z = sz - 1 - int(np.clip(ny * sz, 0, sz - 1))
             x = self.idx
         elif self.plane == 'cor':
-            x = int(np.clip(nx * sx, 0, sx - 1))
+            x = sx - 1 - int(np.clip(nx * sx, 0, sx - 1))
             z = sz - 1 - int(np.clip(ny * sz, 0, sz - 1))
             y = self.idx
         else:
@@ -751,18 +807,13 @@ class SingleView(QWidget):
 
         if new_idx != current_idx:
             self.idx = new_idx
+            self.slider.blockSignals(True)
+            self.slider.setValue(new_idx)
+            self.slider.blockSignals(False)
             self.slice_index_changed.emit(self.plane, new_idx)
 
             if self.crosshair_pos is not None:
-                if self.plane == 'axi':
-                    new_crosshair = [new_idx, self.crosshair_pos[1], self.crosshair_pos[2]]
-                elif self.plane == 'cor':
-                    new_crosshair = [self.crosshair_pos[0], new_idx, self.crosshair_pos[2]]
-                elif self.plane == 'sag':
-                    new_crosshair = [self.crosshair_pos[0], self.crosshair_pos[1], new_idx]
-                else:
-                    new_crosshair = self.crosshair_pos
-                self.set_crosshair(new_crosshair)
+                self._update_crosshair_for_slice(new_idx)
 
             self.update()
 

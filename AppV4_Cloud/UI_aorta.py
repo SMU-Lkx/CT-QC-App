@@ -8,7 +8,7 @@ import logging
 import numpy as np
 from PyQt5.QtCore import Qt
 from PyQt5 import QtCore, QtGui, QtWidgets
-from PyQt5.QtWidgets import QMenu, QStackedWidget, QGridLayout, QVBoxLayout, QLabel, QSizePolicy, QWidget, QFileDialog, QMessageBox
+from PyQt5.QtWidgets import QMenu, QStackedWidget, QGridLayout, QVBoxLayout, QHBoxLayout, QLabel, QSizePolicy, QWidget, QFileDialog, QMessageBox
 from StyleManager import results_frame_style, patient_label_style, interact_button_style
 from Aorta_mpr_view import MPRView, SingleView
 from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
@@ -28,6 +28,23 @@ class Ui_AortaMainWidget(object):
         self.parent = None          # 将在 setupUi 中设置
         self.is_segmented = False   # 当前图像是否已分割
         self.classification_model = None  # 分类模型缓存
+
+        # 主动脉子系统数据状态
+        self.mask_data = None
+        self.mask_visible = True
+        self.WW = 400
+        self.WL = 100
+        self.original_spacing = None
+        self.file_path = None
+        self._signals_connected = False
+        self._seg_thread = None
+        self._cls_thread = None
+        self.classification_result = None
+        self.study_uid = None
+        self.series_uid = None
+        self.study_dir = None
+        self.folder_name = None
+        self.metadata = {}
 
     def setupUi(self, aorta_main_widget, main_window=None):
         """
@@ -256,15 +273,11 @@ class Ui_AortaMainWidget(object):
         self.frame_diag_header = self._create_diag_header(frame_result)
         self.verticalLayout_class.addWidget(self.frame_diag_header, 1)
 
-        # 2. 夹层累计范围显示区域
-        self.frame_aorta_range = self._create_dissection_range(frame_result)
-        self.verticalLayout_class.addWidget(self.frame_aorta_range, 1)
-
-        # 3. 详细诊断信息区域
+        # 2. 详细诊断信息区域
         self.frame_diagnosis = self._create_detailed_diagnosis(frame_result)
-        self.verticalLayout_class.addWidget(self.frame_diagnosis, 6)
+        self.verticalLayout_class.addWidget(self.frame_diagnosis, 7)
 
-        # 4. 空白填充 Widget
+        # 3. 空白填充 Widget
         self.spacer_widget = QtWidgets.QWidget(frame_result)
         self.spacer_widget.setObjectName("spacer_widget")
         self.spacer_widget.setStyleSheet("background: transparent;")
@@ -313,57 +326,6 @@ class Ui_AortaMainWidget(object):
         # action_stanford_aneurysm.triggered.connect(lambda: self.toolButton_diag_mode.setText("主动脉夹层+主动脉瘤"))
 
         layout.addWidget(self.toolButton_diag_mode)
-        return frame
-
-    def _create_dissection_range(self, parent):
-        """
-        创建夹层累计范围显示区域
-        :param parent: 父控件
-        :return: QFrame 对象
-        """
-        frame = QtWidgets.QFrame(parent)
-        frame.setObjectName("frame_aorta_range")
-        frame.setFrameShape(QtWidgets.QFrame.StyledPanel)
-        frame.setFrameShadow(QtWidgets.QFrame.Raised)
-
-        layout = QtWidgets.QHBoxLayout(frame)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-
-        # 标题
-        self.label_dissection_range_title = QtWidgets.QLabel(frame)
-        self.label_dissection_range_title.setObjectName("label_dissection_range_title")
-        self.label_dissection_range_title.setStyleSheet("""
-            #label_dissection_range_title {
-                background: #3a3a3a;
-                border: 0.1em solid #555;
-                border-radius: 0;
-                color: #ddd;
-                font-size: 12pt;
-                font-weight: bold;
-                padding: 0.2em;
-            }
-        """)
-        self.label_dissection_range_title.setAlignment(QtCore.Qt.AlignCenter)
-        self.label_dissection_range_title.setText("夹层累计范围：")
-        layout.addWidget(self.label_dissection_range_title, 4)
-
-        # 值
-        self.label_dissection_range = QtWidgets.QLabel(frame)
-        self.label_dissection_range.setObjectName("label_dissection_range")
-        self.label_dissection_range.setStyleSheet("""
-            #label_dissection_range {
-                background: #2a2a2a;
-                border: 0.1em solid #444;
-                border-radius: 0;
-                color: #ccc;
-                font-size: 12pt;
-                padding: 0.2em;
-            }
-        """)
-        self.label_dissection_range.setText(" ")
-        layout.addWidget(self.label_dissection_range, 6)
-
         return frame
 
     def _create_detailed_diagnosis(self, parent):
@@ -734,13 +696,7 @@ class Ui_AortaMainWidget(object):
         self.btn_seg_aorta = QtWidgets.QPushButton("分割主动脉", frame)
         self.btn_seg_aorta.setStyleSheet(interact_button_style())
         self.btn_seg_aorta.clicked.connect(lambda: self._invoke_aorta_action("on_aorta_segmentation"))
-        self.btn_seg_aorta.setVisible(False)
         layout.addWidget(self.btn_seg_aorta)
-
-        self.btn_sys_aorta = QtWidgets.QPushButton("合成图像", frame)
-        self.btn_sys_aorta.setStyleSheet(interact_button_style())
-        self.btn_sys_aorta.clicked.connect(lambda: self._invoke_aorta_action("on_aorta_synthesize"))
-        layout.addWidget(self.btn_sys_aorta)
 
         self.btn_diag_disease = QtWidgets.QPushButton("疾病诊断", frame)
         self.btn_diag_disease.setStyleSheet(interact_button_style())
@@ -777,7 +733,7 @@ class Ui_AortaMainWidget(object):
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(4)
 
-        # 创建四个MPR视图（横断、冠状、矢状、三维占位）
+        # 创建四个MPR视图（矢状、冠状、三维占位、横断），布局与主系统保持一致
         self.mpr_views['axi'] = MPRView('axi', parent=mpr_widget)
         self.mpr_views['cor'] = MPRView('cor', parent=mpr_widget)
         self.mpr_views['sag'] = MPRView('sag', parent=mpr_widget)
@@ -790,10 +746,11 @@ class Ui_AortaMainWidget(object):
         for view in (self.mpr_views['axi'], self.mpr_views['cor'], self.mpr_views['sag']):
             view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
-        grid.addWidget(self.mpr_views['axi'], 0, 0)
-        grid.addWidget(self.mpr_views['sag'], 0, 1)
+        # 与主系统一致：左上矢状面、右上冠状面、左下三维（对应主系统MIP位置）、右下横断面
+        grid.addWidget(self.mpr_views['sag'], 0, 0)
+        grid.addWidget(self.mpr_views['cor'], 0, 1)
         grid.addWidget(self.mpr_views['3d'], 1, 0)
-        grid.addWidget(self.mpr_views['cor'], 1, 1)
+        grid.addWidget(self.mpr_views['axi'], 1, 1)
 
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
@@ -802,12 +759,21 @@ class Ui_AortaMainWidget(object):
 
         self.vtk_stack.addWidget(mpr_widget)
 
-        # ---- 2. 单视图页面 ----
+        # ---- 2. 单视图页面（左侧图像 + 右侧切片滑块，与主系统一致） ----
         self.single_views = {}
         for name, title in [("axi", "横断位"), ("cor", "冠状位"), ("sag", "矢状位")]:
-            w = SingleView(plane=name, parent=self.vtk_stack)
+            container = QWidget()
+            container.setStyleSheet("background-color: #000000;")
+            hlay = QHBoxLayout(container)
+            hlay.setContentsMargins(0, 0, 0, 0)
+            hlay.setSpacing(2)
+
+            w = SingleView(plane=name, parent=container)
             w.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-            self.vtk_stack.addWidget(w)
+            hlay.addWidget(w, 1)
+            hlay.addWidget(w.slider, 0)
+
+            self.vtk_stack.addWidget(container)
             self.single_views[name] = w
 
         # ---- 3. 三维重建全屏视图页面 ----
@@ -921,4 +887,4 @@ class Ui_AortaMainWidget(object):
         self.label_prob_B.setText(" ")
         self.label_prob_aneurysm.setText(" ")
         self.label_summary_value.setText(" ")
-        self.label_dissection_range.setText(" ")
+        self.classification_result = None
