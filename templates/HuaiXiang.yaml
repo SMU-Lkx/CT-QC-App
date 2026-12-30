@@ -1,0 +1,65 @@
+meta:
+  name: "怀乡分院SCP默认"
+  description: "怀乡分院：SCP接收，平铺hash目录结构，DICOM直接存储在hash目录下"
+  created_at: "2026-06-16"
+  updated_at: "2026-06-16"
+
+identity: "branch"          # 怀乡是分院，数据要回流到总院
+branch_name: "怀乡分院"
+
+cloud_sync:
+  enabled: true
+  host: "xxx.xxx.xxx.xxx"   # 总院数据库IP
+  port: 3306
+  user: "Huaixiang_branch"   # 分院推送账号
+  password: ""
+  database: "qc_db"
+  timeout: 10
+
+data_source:
+  mode: "scp"
+  scp_config:
+    ae_title: "CONQUESTSRV1"  # 或怀乡自己的AE Title
+    port: 5678                # 或怀乡自己的端口
+
+study_detection:
+  trigger: "file"
+  file_extensions: [".dcm", ".ima", ".img"]
+  pattern: "{hash_dir}"
+  placeholder_rules:
+    hash_dir:
+      regex: '^\d{5,8}$'
+      description: "5-8位数字"
+  dicom_location: "direct"
+
+stability_check:
+  method: "file_mtime"
+  interval_seconds: 10
+  max_wait_seconds: 60
+  stable_count_required: 1
+  scope: "file"
+
+data_processing:
+  series_filter:
+    keywords:
+      SeriesDescription:
+        include: ["stnd", "standard", "axial", "chest", "lung", "head", "brain"]
+        exclude: ["spine", "abdomen", "localizer", "scout", "topo", "reference"]
+      StudyDescription:
+        include: []
+        exclude: ["abdomen", "spine"]
+      ProtocolName:
+        include: ["CHEST", "LUNG", "HEAD", "BRAIN"]
+        exclude: ["LOCALIZER", "SCOUT", "REF"]
+      BodyPartExamined:
+        include: ["CHEST", "LUNG", "HEAD", "BRAIN"]
+        exclude: []
+    min_slice_count: 10
+    slice_thickness_range: [0.5, 5.0]
+    require_axial: true
+    image_type_exclude: ["LOCALIZER", "SCOUT", "DERIVED"]
+  selection_strategy:
+    priority: "axial_first"
+    final_key: "slice_count"
+
+scan_dir: "D:/DICOM/HuaiXiang"   # ← 关键修改：怀乡本地存储路径，不能是 "/"
