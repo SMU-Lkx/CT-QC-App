@@ -9,7 +9,8 @@ identity: "branch"           # [新增] 身份：branch/headquarters
 branch_name: "镇隆"          # [新增] 分院名称
 
 cloud_sync:                  # [新增] 云端同步配置
-  enabled: true              # 是否启用
+#  enabled: true              # 是否启用
+  enabled: false              # 是否启用
   host: ""                 # 云端MySQL地址（待配置）
   port: 3306
   user: "ZhenLong"           # ← 镇隆独立账号
@@ -67,6 +68,7 @@ data_processing:
     priority: "axial_first"
     final_key: "slice_count"
 
-scan_dir: "C:/Users/lkx/Desktop/镇隆扫描目录"
+#scan_dir: "C:/Users/lkx/Desktop/镇隆扫描目录"
+scan_dir: "D:\\Python\\CTQualityControlApp\\扫描目录"
 # 自动评估模式：true=自动（不弹对话框），false=手动（弹对话框）
 auto_evaluate: true

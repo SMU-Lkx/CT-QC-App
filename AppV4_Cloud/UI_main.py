@@ -18,6 +18,7 @@ from EventManager import EventManager
 from DialogManager import DialogManager
 from UI_components import create_mpr_page, create_single_pages
 from UI_TAB import UI_TAB
+from UI_aorta import Ui_AortaMainWidget
 from DcmProcessor import load_dcm_data, determine_body_part
 from Transforms import Seg2Zero, MIP
 
@@ -37,6 +38,7 @@ class DICOMViewer(QMainWindow):
         # 基础设置
         self.setWindowTitle("CT图像质控-教学使用")
         self.app_manager = app_manager
+        self._allow_close = False
 
         # 使用共享的DataManager
         self.data_manager = data_manager
@@ -147,7 +149,13 @@ class DICOMViewer(QMainWindow):
 
         self.content_stack.addWidget(self.view_page)
 
-        # ===== 页面2：多院统计（总院模式） =====
+        # ===== 页面2：主动脉诊断 =====
+        self.aorta_page = QWidget()
+        self.aorta_ui = Ui_AortaMainWidget()
+        self.aorta_ui.setupUi(self.aorta_page, main_window=self)
+        self.content_stack.addWidget(self.aorta_page)
+
+        # ===== 页面3：多院统计（总院模式） =====
         if hasattr(self, 'multi_branch_widget') and self.multi_branch_widget:
             self.content_stack.addWidget(self.multi_branch_widget)
             logging.info("[DICOMViewer] 多院统计页面已添加到内容堆栈")
@@ -162,14 +170,58 @@ class DICOMViewer(QMainWindow):
         tab_text = self.ribbon_tabs.tabText(index)
 
         if tab_text == "多院统计":
-            # 切换到多院统计页面（全屏表格）
-            if self.content_stack.count() > 1:
-                self.content_stack.setCurrentIndex(1)
+            multi_branch_widget = getattr(self, 'multi_branch_widget', None)
+            if multi_branch_widget is not None:
+                self.content_stack.setCurrentWidget(multi_branch_widget)
                 logging.debug("[DICOMViewer] 切换到多院统计页面")
+        elif tab_text == "启动夹层诊断":
+            self.switch_to_aorta_page()
         else:
-            # 切换到图像视图页面
-            self.content_stack.setCurrentIndex(0)
+            self.content_stack.setCurrentWidget(self.view_page)
             logging.debug(f"[DICOMViewer] 切换到 {tab_text} 页面")
+
+    def set_ribbon_tabs_enabled(self, enabled, except_tab_text=None):
+        """设置Ribbon标签页启用状态"""
+        for i in range(self.ribbon_tabs.count()):
+            tab_text = self.ribbon_tabs.tabText(i)
+            if except_tab_text and tab_text == except_tab_text:
+                continue
+            self.ribbon_tabs.setTabEnabled(i, enabled)
+
+    def switch_to_aorta_page(self):
+        """切换到诊断页面并禁用其他标签页"""
+        self.set_ribbon_tabs_enabled(False, except_tab_text="启动夹层诊断")
+        if getattr(self, 'aorta_page', None) is not None:
+            self.content_stack.setCurrentWidget(self.aorta_page)
+        self.status_bar.showMessage("已切换到主动脉夹层诊断模式")
+
+    def _cleanup_aorta_vtk(self):
+        """清理主动脉页面VTK资源"""
+        aorta_ui = getattr(self, 'aorta_ui', None)
+        if aorta_ui is not None:
+            try:
+                aorta_ui.cleanup_vtk()
+            except Exception as e:
+                logging.warning("[DICOMViewer] 清理主动脉VTK失败: %s", e)
+
+    def on_aorta_exit(self):
+        """退出诊断模式，返回主界面并恢复Ribbon菜单"""
+        if getattr(self, 'aorta_page', None) is not None:
+            self.content_stack.removeWidget(self.aorta_page)
+            self._cleanup_aorta_vtk()
+            self.aorta_page.deleteLater()
+            self.aorta_page = None
+            self.aorta_ui = None
+
+        self.aorta_page = QWidget()
+        self.aorta_ui = Ui_AortaMainWidget()
+        self.aorta_ui.setupUi(self.aorta_page, main_window=self)
+        self.content_stack.addWidget(self.aorta_page)
+
+        self.set_ribbon_tabs_enabled(True)
+        self.ribbon_tabs.setCurrentIndex(0)
+        self.content_stack.setCurrentWidget(self.view_page)
+        self.status_bar.showMessage("已退出诊断模式")
 
     def _init_view_area(self, horizontal_layout):
         """初始化视图区域"""
@@ -396,7 +448,15 @@ class DICOMViewer(QMainWindow):
         self.app_manager.start_eval_with_cache()
 
     def closeEvent(self, event):
-        """窗口关闭事件"""
+        """窗口关闭事件：普通关闭隐藏到后台，真正退出时再清理资源"""
+        if not self._allow_close:
+            event.ignore()
+            self.hide()
+            return
+
+        # 清理主动脉VTK资源
+        self._cleanup_aorta_vtk()
+
         # 清理资源
         if self.event_manager:
             self.event_manager.disconnect_all()
@@ -412,6 +472,11 @@ class DICOMViewer(QMainWindow):
             pass
 
         event.accept()
+
+    def shutdown(self):
+        """真正退出程序时清理资源并关闭窗口"""
+        self._allow_close = True
+        self.close()
 
     def append_log(self, msg):
         """添加日志"""

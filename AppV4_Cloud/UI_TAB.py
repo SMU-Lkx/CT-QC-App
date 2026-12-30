@@ -37,7 +37,7 @@ class UI_TAB:
         self.setup_common_tools_tab()
         self.setup_view_tab()
         self.setup_monitor_tab()
-        # 可以继续添加其他标签页（如质控标签页）
+        self.setup_aorta_tab()
 
         self.add_logo_to_top_right()    # 添加logo
 
@@ -201,6 +201,103 @@ class UI_TAB:
 
         self.settings_toolbar = bar
 
+
+    def _invoke_aorta_action(self, action_name, *args):
+        """延迟调用主动脉功能模块，布局阶段允许功能模块尚未接入"""
+        try:
+            import AortaFunction
+            action = getattr(AortaFunction, action_name)
+        except (ImportError, AttributeError) as e:
+            logging.warning("主动脉功能模块尚未接入: %s", e)
+            QMessageBox.information(self.parent, "提示", "该功能将在后续任务接入")
+            return
+
+        action(self.parent, *args)
+
+    def _switch_aorta_view_mode(self, mode):
+        aorta_ui = getattr(self.parent, 'aorta_ui', None)
+        if aorta_ui is not None:
+            aorta_ui.switch_view_mode(mode)
+
+    def setup_aorta_tab(self):
+        """创建主动脉功能标签页"""
+        aorta_tab_widget = QWidget()
+        self.tab_widget.addTab(aorta_tab_widget, "启动夹层诊断")
+
+        layout = QHBoxLayout(aorta_tab_widget)
+        layout.setContentsMargins(1, 1, 1, 1)
+        layout.setSpacing(0)
+        layout.setAlignment(Qt.AlignTop)
+
+        self.aorta_toolbar = self.build_toolbar()
+        layout.addWidget(self.aorta_toolbar)
+        layout.addStretch()
+
+        self.action_aorta_file = self.aorta_toolbar.addAction(
+            QIcon(os.fspath(self.ICON_DIR / "PatientData.png")), "文件"
+        )
+        self.action_aorta_file.triggered.connect(
+            lambda: self._invoke_aorta_action("on_aorta_file_clicked")
+        )
+
+        self.btn_aorta_view_switch = QToolButton()
+        self.btn_aorta_view_switch.setText("切换视图")
+        self.btn_aorta_view_switch.setIcon(QIcon(os.fspath(self.ICON_DIR / "SwitchView.png")))
+        self.btn_aorta_view_switch.setPopupMode(QToolButton.InstantPopup)
+        self.btn_aorta_view_switch.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        menu = QMenu(self.btn_aorta_view_switch)
+        for text, mode in [
+            ("多视图", "mpr"),
+            ("横断面", "axi"),
+            ("冠状面", "cor"),
+            ("矢状面", "sag"),
+            ("三维重建", "3d")
+        ]:
+            action = menu.addAction(text)
+            action.triggered.connect(lambda checked, m=mode: self._switch_aorta_view_mode(m))
+        self.btn_aorta_view_switch.setMenu(menu)
+        self.aorta_toolbar.addWidget(self.btn_aorta_view_switch)
+
+        self.action_aorta_zoom = self.aorta_toolbar.addAction(
+            QIcon(os.fspath(self.ICON_DIR / "resize.png")), "缩放"
+        )
+        self.action_aorta_zoom.setCheckable(True)
+        self.action_aorta_zoom.triggered.connect(
+            lambda checked: self._invoke_aorta_action("on_aorta_zoom", checked)
+        )
+
+        self.action_aorta_pan = self.aorta_toolbar.addAction(
+            QIcon(os.fspath(self.ICON_DIR / "translation.png")), "移动"
+        )
+        self.action_aorta_pan.setCheckable(True)
+        self.action_aorta_pan.triggered.connect(
+            lambda checked: self._invoke_aorta_action("on_aorta_pan", checked)
+        )
+
+        self.action_aorta_reset = self.aorta_toolbar.addAction(
+            QIcon(os.fspath(self.ICON_DIR / "reset.png")), "重置"
+        )
+        self.action_aorta_reset.triggered.connect(
+            lambda: self._invoke_aorta_action("on_aorta_reset")
+        )
+
+        self.action_aorta_ww = self.aorta_toolbar.addAction(
+            QIcon(os.fspath(self.ICON_DIR / "WindowSetting.png")), "窗宽窗位"
+        )
+        self.action_aorta_ww.triggered.connect(
+            lambda: self._invoke_aorta_action("on_aorta_ww")
+        )
+
+        self.action_aorta_mask = self.aorta_toolbar.addAction(
+            QIcon(os.fspath(self.ICON_DIR / "mask.png")), "隐藏掩码"
+        )
+        self.action_aorta_mask.triggered.connect(
+            lambda: self._invoke_aorta_action("on_aorta_mask")
+        )
+
+        self.action_aorta_exit = self.aorta_toolbar.addAction("退出诊断系统")
+        self.action_aorta_exit.setIcon(QIcon())
+        self.action_aorta_exit.triggered.connect(self.parent.on_aorta_exit)
 
     def build_toolbar(self) -> QToolBar:
         """统一建工具栏：图标尺寸、高度、样式"""

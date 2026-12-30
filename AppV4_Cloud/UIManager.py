@@ -16,7 +16,10 @@ class UIManager:
         """创建窗口"""
         if self.ui_window is not None:
             try:
-                self.ui_window.close()
+                if hasattr(self.ui_window, 'shutdown'):
+                    self.ui_window.shutdown()
+                else:
+                    self.ui_window.close()
                 self.ui_window.deleteLater()
             except:
                 pass
@@ -130,7 +133,10 @@ class UIManager:
         """关闭UI窗口"""
         if self.ui_window:
             self.logger.info('[UIManager] 关闭UI窗口...')
-            self.ui_window.close()
+            if hasattr(self.ui_window, 'shutdown'):
+                self.ui_window.shutdown()
+            else:
+                self.ui_window.close()
             self.ui_window.deleteLater()
             self.ui_window = None
 

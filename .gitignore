@@ -6,3 +6,6 @@ venv/
 .venv/
 *.egg-info/
 logs/
+AortaSubsystem.md
+change.md
+Relevant code

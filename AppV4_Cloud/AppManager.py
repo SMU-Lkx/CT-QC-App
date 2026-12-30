@@ -811,6 +811,13 @@ class AppManager(QMainWindow):
         """退出应用程序"""
         logging.info("正在关闭应用程序...")
 
+        # 真正退出时关闭UI窗口并清理VTK资源
+        if self.ui_manager and self.ui_manager.ui_window:
+            if hasattr(self.ui_manager.ui_window, 'shutdown'):
+                self.ui_manager.ui_window.shutdown()
+            else:
+                self.ui_manager.ui_window.close()
+
         #  停止结果轮询定时器
         if hasattr(self, 'result_timer') and self.result_timer is not None:
             self.result_timer.stop()
