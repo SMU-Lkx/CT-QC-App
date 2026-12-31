@@ -118,8 +118,11 @@ from ImgProcessor import HEAD_ModelProcessThread, CHEST_ModelProcessThread
 from AppV4_Cloud.SettingsDialog import SettingsDialog   # AppV4_Cloud 不用绝对导入会导入AppV3的
 # 云端同步模块（分院用）
 from CloudSyncManager import CloudSyncManager
-# 主动脉夹层诊断分系统后台协调器
+# 主动脉夹层诊断分系统模块
+from AortaDatabase import AortaDatabaseManager
+from AortaResultHandler import AortaResultHandler
 from AortaSubsystem import AortaSubsystem
+from aorta_progress_window import AortaProgressWindow
 
 
 faulthandler.enable()
@@ -207,6 +210,9 @@ class AppManager(QMainWindow):
         # 历史记录管理器
         self.history_manager = DatabaseManager()
 
+        # 主动脉结果数据库管理器（与质控数据库同库，独立表 aorta_results）
+        self.aorta_db = AortaDatabaseManager(db_path=self.history_manager.db_path)
+
         # UI 管理器
         self.ui_manager = UIManager(self)
 
@@ -217,8 +223,13 @@ class AppManager(QMainWindow):
             self.silent_mode = False
         logging.info(f"[AppManager] 静默模式: {'开启' if self.silent_mode else '关闭'}")
 
-        # 主动脉夹层诊断分系统后台协调器（CHEST 质控完成后触发后台分割）
+        # 主动脉结果统一后处理器（入库 + 滑窗/失败通知）与后台协调器
+        self.aorta_slide_window = None
+        self.aorta_progress_window = None
+        self.aorta_result_handler = AortaResultHandler(self)
         self.aorta_subsystem = AortaSubsystem(self)
+        self.aorta_subsystem.status_changed.connect(self._on_aorta_status_changed)
+        self.aorta_subsystem.progress_updated.connect(self._on_aorta_progress_updated)
 
         # 对话框管理器
         self.dialog_manager = DialogManager(parent=None)
@@ -566,8 +577,25 @@ class AppManager(QMainWindow):
             or getattr(self, 'current_file_list', None)
             or []
         )
+
+        study_uid = str(study_uid or '').strip()
+        if not study_uid:
+            logging.warning("[AppManager] StudyInstanceUID 为空，跳过后台主动脉分析")
+            return
+
+        # 数据库中已有结果则跳过分析，不重复弹窗
+        aorta_db = getattr(self, 'aorta_db', None)
+        if aorta_db is not None:
+            try:
+                if aorta_db.has_result(study_uid):
+                    logging.info("[AppManager] Study %s 已有主动脉结果，跳过重复后台分析",
+                                 study_uid[:40])
+                    return
+            except Exception as e:
+                logging.warning("[AppManager] 查询主动脉结果去重失败，继续分析: %s", e)
+
         aorta_subsystem.on_chest_qc_finished(
-            study_uid=str(study_uid),
+            study_uid=study_uid,
             study_dir=study_dir,
             file_list=list(file_list) if file_list else None,
             metadata=metadata,
@@ -848,9 +876,92 @@ class AppManager(QMainWindow):
         dialog = SettingsDialog(self)
         dialog.exec_()
 
+    def _update_main_status_bar(self, message: str):
+        """在存在主界面时更新状态栏提示"""
+        ui = getattr(getattr(self, 'ui_manager', None), 'ui_window', None)
+        if ui is not None and getattr(ui, 'status_bar', None) is not None:
+            try:
+                ui.status_bar.showMessage(message)
+            except Exception:
+                pass
+
+    def _ensure_aorta_progress_window(self, info=None):
+        """非静默模式下创建/获取后台分析进度浮窗"""
+        if getattr(self, 'silent_mode', False):
+            return None
+        win = getattr(self, 'aorta_progress_window', None)
+        if win is None:
+            try:
+                win = AortaProgressWindow(info=info, app_manager=self)
+                logging.info("[AppManager] 已显示主动脉后台分析进度浮窗")
+            except Exception as e:
+                logging.error("[AppManager] 创建主动脉进度浮窗失败: %s", e)
+                return None
+        elif info:
+            win.set_case_info(info)
+        return win
+
+    def _close_aorta_progress_window(self):
+        """关闭后台分析进度浮窗（结果/失败滑窗弹出或退出时调用）"""
+        win = getattr(self, 'aorta_progress_window', None)
+        if win is not None:
+            try:
+                win.close_safely()
+            except Exception:
+                pass
+            self.aorta_progress_window = None
+
+    def _on_aorta_status_changed(self, message: str):
+        logging.info("[AppManager-aorta-status] %s", message)
+        self._update_main_status_bar(message)
+        if getattr(self, 'silent_mode', False):
+            return
+        if (message.startswith('主动脉后台分析完成')
+                or message.startswith('主动脉后台分析失败')
+                or message.startswith('主动脉后台分析入库失败')):
+            self._close_aorta_progress_window()
+            return
+        win = self._ensure_aorta_progress_window()
+        if win is not None:
+            win.update_status(message)
+
+    def _on_aorta_progress_updated(self, study_uid: str, cur: int, tot: int, msg: str):
+        logging.info("[AppManager-aorta-progress] study=%s %s/%s %s",
+                     str(study_uid)[:40], cur, tot, msg)
+        text = f"主动脉后台分析 [{str(study_uid)[:8]}] {msg}"
+        if tot and tot > 1:
+            text += f" ({cur}/{tot})"
+        self._update_main_status_bar(text)
+        if getattr(self, 'silent_mode', False):
+            return
+        win = self._ensure_aorta_progress_window(info={'study_uid': study_uid})
+        if win is not None:
+            win.update_progress(cur, tot, msg)
+
     def quit_app(self):
         """退出应用程序"""
         logging.info("正在关闭应用程序...")
+
+        # 手动分割/分类运行中禁止退出程序
+        ui_win = getattr(getattr(self, 'ui_manager', None), 'ui_window', None)
+        if ui_win is not None and hasattr(ui_win, 'is_aorta_manual_busy') and ui_win.is_aorta_manual_busy():
+            QMessageBox.information(
+                None,
+                "正在处理中",
+                "主动脉分割/分类正在进行，请等待完成后再退出程序。"
+            )
+            return
+
+        # 关闭主动脉进度浮窗
+        self._close_aorta_progress_window()
+
+        # 关闭主动脉结果滑窗
+        aorta_slide = getattr(self, 'aorta_slide_window', None)
+        if aorta_slide is not None:
+            try:
+                aorta_slide.close()
+            except Exception:
+                pass
 
         # 真正退出时关闭UI窗口并清理VTK资源
         if self.ui_manager and self.ui_manager.ui_window:
@@ -888,6 +999,57 @@ class AppManager(QMainWindow):
             self.show_ui()
 
         self.ui_manager.ui_window.load_history_case(study_uid)
+
+    def open_aorta_result(self, study_uid: str, slide_info=None):
+        """从主动脉结果滑窗“查看细节”进入分系统并打开病例/结果"""
+        try:
+            self._close_aorta_progress_window()
+            ui = self.ui_manager.open_ui()
+            if ui is None:
+                self.show_ui()
+                ui = self.ui_manager.ui_window
+            if ui is not None and hasattr(ui, 'show_aorta_case_result'):
+                ui.show_aorta_case_result(study_uid, slide_info=slide_info)
+            else:
+                logging.error("[AppManager] UI 窗口不支持 show_aorta_case_result")
+        except Exception as e:
+            logging.error("[AppManager] 打开主动脉病例详情失败: %s\n%s", e, traceback.format_exc())
+
+    def update_scan_dir(self, new_dir, save_config: bool = True):
+        """统一更新扫描目录：同步 AppManager / 模板 / 配置 / SeriesWatcher"""
+        if not new_dir:
+            return
+        new_dir = str(new_dir)
+        self.scan_dir = new_dir
+        if isinstance(getattr(self, 'active_template', None), dict):
+            self.active_template['scan_dir'] = new_dir
+
+        try:
+            self.config_manager.update_scan_dir(new_dir)
+        except Exception as e:
+            logging.warning("[AppManager] 更新 ConfigManager 扫描目录失败: %s", e)
+
+        if save_config:
+            try:
+                self._save_active_template()
+            except Exception as e:
+                logging.warning("[AppManager] 保存模板扫描目录失败: %s", e)
+
+        watcher = getattr(self, 'series_watcher', None)
+        if watcher is not None:
+            old_template = getattr(watcher, 'template', None)
+            if isinstance(old_template, dict):
+                new_template = {**old_template, 'scan_dir': new_dir}
+            elif isinstance(getattr(self, 'active_template', None), dict):
+                new_template = {**self.active_template, 'scan_dir': new_dir}
+            else:
+                new_template = {'scan_dir': new_dir}
+            try:
+                watcher.update_scan_dir(new_template)
+            except Exception as e:
+                logging.error("[AppManager] 更新 SeriesWatcher 扫描目录失败: %s", e)
+
+        logging.info("[AppManager] 扫描目录已更新并同步: %s", new_dir)
 
     def _prompt_select_template(self):
         """模板丢失时，弹窗让用户选择模板文件"""
@@ -941,12 +1103,8 @@ class AppManager(QMainWindow):
                 self, "选择扫描目录", os.path.expanduser("~")
             )
             if new_dir:
-                # 更新模板配置
-                self.active_template["scan_dir"] = new_dir
-                # 保存到模板文件
-                self._save_active_template()
-                # 同步更新 ConfigManager 的 config.ini
-                self.config_manager.update_scan_dir(new_dir)
+                # 统一更新模板/配置/监视器
+                self.update_scan_dir(new_dir)
                 logging.info(f"[AppManager] 扫描目录已同步更新到配置: {new_dir}")
                 return True
             return False

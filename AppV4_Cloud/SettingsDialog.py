@@ -415,16 +415,18 @@ class SettingsDialog(QDialog):
         except AttributeError:
             pass
 
-        # 更新后台任务
-        self.app_manager.scan_dir = new_scan_dir
-        if hasattr(self.app_manager, 'series_watcher') and self.app_manager.series_watcher:
-            # [修改] update_scan_dir 需要完整模板字典，从原模板复制并更新 scan_dir
-            old_template = getattr(self.app_manager.series_watcher, 'template', {})
-            if isinstance(old_template, dict):
-                new_template = {**old_template, "scan_dir": new_scan_dir}
-            else:
-                new_template = {"scan_dir": new_scan_dir}
-            self.app_manager.series_watcher.update_scan_dir(new_template)
+        # 更新后台任务（统一入口同步 AppManager/模板/配置/SeriesWatcher）
+        if hasattr(self.app_manager, 'update_scan_dir'):
+            self.app_manager.update_scan_dir(new_scan_dir)
+        else:
+            self.app_manager.scan_dir = new_scan_dir
+            if hasattr(self.app_manager, 'series_watcher') and self.app_manager.series_watcher:
+                old_template = getattr(self.app_manager.series_watcher, 'template', {})
+                if isinstance(old_template, dict):
+                    new_template = {**old_template, "scan_dir": new_scan_dir}
+                else:
+                    new_template = {"scan_dir": new_scan_dir}
+                self.app_manager.series_watcher.update_scan_dir(new_template)
 
         # 开机自启动
         try:

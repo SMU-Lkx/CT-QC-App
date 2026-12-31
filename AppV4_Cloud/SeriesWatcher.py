@@ -205,8 +205,12 @@ class SeriesWatcher(QObject):
 
         logger.info("[SeriesWatcher] 已停止")
 
-    def update_scan_dir(self, new_template: dict):
-        """动态切换模板配置。"""
+    def update_scan_dir(self, new_template):
+        """动态切换模板配置（兼容传入模板字典或新的扫描目录字符串）。"""
+        if not isinstance(new_template, dict):
+            old_template = getattr(self, 'template', {}) or {}
+            new_template = {**(old_template if isinstance(old_template, dict) else {}),
+                            'scan_dir': str(new_template)}
         self.stop()
         self.__init__(new_template)
         self.start()

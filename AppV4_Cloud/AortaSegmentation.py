@@ -16,7 +16,7 @@ import sys
 import threading
 import traceback
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 from PyQt5.QtCore import QThread, pyqtSignal
@@ -41,6 +41,27 @@ class AortaSegResult:
     elapsed_seconds: float
     classification: Any = None          # AortaClassificationResult（后台流程两者都成功后才填充）
     cls_elapsed_seconds: float = 0.0
+    file_list: Optional[List[str]] = None   # 选中的 DICOM 序列文件列表（用于数据库记录与重读）
+
+
+def validate_aorta_mask(mask) -> tuple:
+    """
+    校验分割结果 mask 是否有效。
+
+    :return: (ok: bool, reason: str)
+    """
+    if mask is None:
+        return False, "分割结果为空（None）"
+    arr = np.asarray(mask)
+    if arr.ndim != 3:
+        return False, f"分割结果维度异常: shape={arr.shape}"
+    if not np.any(arr > 0):
+        return False, "分割结果为空（无有效主动脉体素）"
+    unique_values = np.unique(arr)
+    invalid = [int(v) for v in unique_values if int(v) not in (0, 1, 2)]
+    if invalid:
+        return False, f"分割结果标签异常（仅允许0/1/2）: {invalid}"
+    return True, ""
 
 
 # ==================== 分割算法入口（延迟导入） ====================

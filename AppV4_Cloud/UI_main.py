@@ -204,8 +204,25 @@ class DICOMViewer(QMainWindow):
             except Exception as e:
                 logging.warning("[DICOMViewer] 清理主动脉VTK失败: %s", e)
 
+    def is_aorta_manual_busy(self) -> bool:
+        """手动脉冲分割/分类线程是否正在运行"""
+        aorta_ui = getattr(self, 'aorta_ui', None)
+        return bool(
+            aorta_ui is not None
+            and (getattr(aorta_ui, '_seg_busy', False)
+                 or getattr(aorta_ui, '_cls_busy', False))
+        )
+
     def on_aorta_exit(self):
         """退出诊断模式，返回主界面并恢复Ribbon菜单"""
+        if self.is_aorta_manual_busy():
+            QMessageBox.information(
+                self,
+                "正在处理中",
+                "主动脉分割/分类正在进行，请等待完成后再退出诊断系统。"
+            )
+            return
+
         if getattr(self, 'aorta_page', None) is not None:
             self.content_stack.removeWidget(self.aorta_page)
             self._cleanup_aorta_vtk()
@@ -635,8 +652,11 @@ class DICOMViewer(QMainWindow):
                 else:
                     return
 
-            # 通过AppManager更新扫描目录
-            self.series_watcher.update_scan_dir(directory)
+            # 通过AppManager统一更新扫描目录（同步模板/配置/SeriesWatcher/分系统）
+            if hasattr(self, 'app_manager') and self.app_manager is not None:
+                self.app_manager.update_scan_dir(directory)
+            else:
+                self.series_watcher.update_scan_dir(directory)
 
             # 提示用户
             self.dialog_manager.show_message_box(
@@ -881,6 +901,165 @@ class DICOMViewer(QMainWindow):
         self.status_bar.showMessage("等待加载数据...")
 
         logging.debug("[DICOMViewer-_init_empty_views] 空视图初始化完成")
+
+    def _ensure_aorta_page(self):
+        """确保主动脉诊断页面存在"""
+        if getattr(self, 'aorta_page', None) is None or getattr(self, 'aorta_ui', None) is None:
+            self.aorta_page = QWidget()
+            self.aorta_ui = Ui_AortaMainWidget()
+            self.aorta_ui.setupUi(self.aorta_page, main_window=self)
+            self.content_stack.addWidget(self.aorta_page)
+
+    def _switch_to_aorta_tab(self):
+        """切换到启动夹层诊断标签页"""
+        target_idx = -1
+        for i in range(self.ribbon_tabs.count()):
+            if self.ribbon_tabs.tabText(i) == "启动夹层诊断":
+                target_idx = i
+                break
+        if target_idx >= 0:
+            if self.ribbon_tabs.currentIndex() == target_idx:
+                self.switch_to_aorta_page()
+            else:
+                self.ribbon_tabs.setCurrentIndex(target_idx)
+        else:
+            self.switch_to_aorta_page()
+
+    def show_aorta_case_result(self, study_uid: str, slide_info=None):
+        """从数据库恢复指定病例的 DICOM + 分割 mask + 分类结果并展示到分系统页面"""
+        from AortaDataLoader import load_aorta_case
+        from AortaFunction import apply_aorta_case, restore_aorta_stored_result
+
+        try:
+            self._ensure_aorta_page()
+
+            # 当前页面有未保存操作或正在显示其他病例时，先确认是否覆盖
+            current_ui = getattr(self, 'aorta_ui', None)
+            if current_ui is not None:
+                if getattr(current_ui, '_seg_busy', False) or getattr(current_ui, '_cls_busy', False):
+                    QMessageBox.information(
+                        self, "正在处理中",
+                        "主动脉分割/分类正在进行，请等待完成后再查看其他病例。"
+                    )
+                    return
+                current_uid = getattr(current_ui, 'study_uid', None)
+                has_data = getattr(current_ui, 'processed_data', None) is not None
+                has_unsaved_seg = (
+                    getattr(current_ui, '_unsaved_result', False)
+                    or (getattr(current_ui, 'mask_data', None) is not None
+                        and getattr(current_ui, 'classification_result', None) is None)
+                )
+                need_confirm = False
+                if has_data and current_uid and current_uid != study_uid:
+                    need_confirm = True
+                elif has_data and current_uid == study_uid and has_unsaved_seg:
+                    need_confirm = True
+                if need_confirm:
+                    reply = QMessageBox.question(
+                        self,
+                        "确认切换病例",
+                        "分系统当前正在显示其他病例或存在未保存的分析结果，\n"
+                        "是否覆盖当前页面并查看目标病例？",
+                        QMessageBox.Yes | QMessageBox.No,
+                        QMessageBox.No,
+                    )
+                    if reply != QMessageBox.Yes:
+                        return
+
+            self._switch_to_aorta_tab()
+            self.showMaximized()
+            self.activateWindow()
+            self.raise_()
+
+            app_manager = getattr(self, 'app_manager', None)
+            db = getattr(app_manager, 'aorta_db', None)
+            stored = None
+            if db is not None:
+                try:
+                    stored = db.get_result(study_uid)
+                except Exception as e:
+                    logging.exception("[DICOMViewer] 读取主动脉结果失败")
+                    QMessageBox.warning(self, "错误", f"读取主动脉结果失败:\n{e}")
+                    return
+
+            if stored is None:
+                # 手动“仅分割完成”滑窗的查看细节：若当前页面仍是该病例则直接保持显示
+                if slide_info and slide_info.get('manual_seg_only'):
+                    aorta_ui = getattr(self, 'aorta_ui', None)
+                    if (aorta_ui is not None
+                            and getattr(aorta_ui, 'study_uid', None) == study_uid
+                            and getattr(aorta_ui, 'mask_data', None) is not None):
+                        self.status_bar.showMessage(f"当前已显示该病例分割结果: {study_uid}")
+                        return
+                    case_info = slide_info.get('case_info') or {}
+                    study_dir = case_info.get('study_dir')
+                    if study_dir:
+                        try:
+                            case = load_aorta_case(
+                                study_dir,
+                                file_list=case_info.get('file_list') or None,
+                                study_uid=study_uid or None,
+                            )
+                            if case_info.get('metadata'):
+                                case.metadata = case_info['metadata']
+                            apply_aorta_case(self, case)
+                            self.status_bar.showMessage(f"已加载病例影像（尚未分类）: {study_uid}")
+                            return
+                        except Exception as e:
+                            logging.exception("[DICOMViewer] 加载病例影像失败")
+                            QMessageBox.warning(self, "提示", f"加载病例影像失败:\n{e}")
+                            return
+                    QMessageBox.information(self, "提示", "该病例尚未完成分类，无法加载完整结果。")
+                    return
+
+                QMessageBox.warning(self, "提示", f"未找到该病例的主动脉分析结果：\n{study_uid}")
+                return
+
+            dicom_dir = getattr(stored, 'dicom_dir', '') or ''
+            if not dicom_dir:
+                QMessageBox.warning(self, "提示", "数据库结果未记录原始DICOM目录，无法加载图像。")
+                return
+
+            try:
+                case = load_aorta_case(
+                    dicom_dir,
+                    file_list=getattr(stored, 'file_list', None) or None,
+                    study_uid=study_uid or None,
+                )
+            except Exception as e:
+                logging.exception("[DICOMViewer] 加载数据库结果对应DICOM失败")
+                QMessageBox.warning(self, "提示", f"加载原始DICOM数据失败:\n{e}")
+                return
+
+            if getattr(stored, 'metadata', None):
+                case.metadata = stored.metadata
+            if getattr(stored, 'study_uid', None):
+                case.study_uid = stored.study_uid
+            if getattr(stored, 'series_uid', None):
+                case.series_uid = stored.series_uid
+            if getattr(stored, 'folder_name', None):
+                case.folder_name = stored.folder_name or case.folder_name
+            if getattr(stored, 'dicom_dir', None):
+                case.study_dir = stored.dicom_dir or case.study_dir
+            if getattr(stored, 'file_list', None):
+                case.file_list = list(stored.file_list)
+
+            if tuple(stored.mask.shape) != tuple(case.data.shape):
+                QMessageBox.warning(
+                    self, "提示",
+                    f"数据库 mask 尺寸与原始 DICOM 不一致:\n"
+                    f"mask={stored.mask.shape}, dicom={case.data.shape}"
+                )
+                return
+
+            apply_aorta_case(self, case)
+            restore_aorta_stored_result(self, case, stored)
+
+            self.status_bar.showMessage(f"已加载主动脉分析结果: {study_uid}")
+            logging.info("[DICOMViewer] 已从数据库加载主动脉结果: %s", study_uid)
+        except Exception as e:
+            logging.exception("[DICOMViewer] 打开主动脉病例详情失败")
+            QMessageBox.warning(self, "错误", f"打开主动脉病例详情失败:\n{e}")
 
     def load_history_case(self, study_uid: str):
         """加载历史记录病例"""

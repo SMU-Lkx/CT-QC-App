@@ -10,9 +10,10 @@
 """
 import logging
 import os
+import time
 
 import numpy as np
-from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer
+from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtWidgets import (QApplication, QDialog, QVBoxLayout, QFormLayout, QLineEdit,
                              QHBoxLayout, QPushButton, QDialogButtonBox, QProgressDialog,
                              QMessageBox, QTableWidget, QTableWidgetItem, QAbstractItemView,
@@ -21,8 +22,9 @@ from PyQt5.QtWidgets import (QApplication, QDialog, QVBoxLayout, QFormLayout, QL
 from NiiProcessor import preprocess_nii_data, get_slice_fast
 from AortaDataLoader import (list_aorta_cases, load_aorta_case,
                              AortaDataError, NonChestDataError, NoValidSeriesError)
-from AortaSegmentation import (AortaSegmentationThread, get_seg_mode_description,
-                               get_aorta_failure_logger)
+from AortaSegmentation import (AortaSegmentationThread, AortaSegResult,
+                               get_seg_mode_description, get_aorta_failure_logger,
+                               validate_aorta_mask)
 from AortaClassification import (AortaClassificationThread, AORTA_CLASS_NAMES)
 
 logger = logging.getLogger(__name__)
@@ -104,6 +106,59 @@ def _get_scan_dir(parent):
     return None
 
 
+def _get_aorta_subsystem(parent):
+    app_manager = getattr(parent, 'app_manager', None)
+    return getattr(app_manager, 'aorta_subsystem', None)
+
+
+def _check_aorta_idle(parent):
+    """检查后台/手动主动脉任务是否空闲，忙碌时提示并返回 False"""
+    subsystem = _get_aorta_subsystem(parent)
+    if subsystem is not None and subsystem.is_any_busy():
+        QMessageBox.information(
+            parent,
+            "请稍候",
+            "主动脉后台分析正在运行，请等待完成后再手动操作。"
+        )
+        return False
+    return True
+
+
+def _set_exit_action_enabled(parent, enabled: bool):
+    ui_tab = getattr(parent, 'ui_tab', None)
+    action = getattr(ui_tab, 'action_aorta_exit', None)
+    if action is not None:
+        try:
+            action.setEnabled(enabled)
+        except Exception:
+            pass
+
+
+def _set_manual_buttons_enabled(parent, enabled: bool):
+    aorta_ui = getattr(parent, 'aorta_ui', None)
+    if aorta_ui is None:
+        return
+    for attr in ('btn_seg_aorta', 'btn_diag_disease'):
+        btn = getattr(aorta_ui, attr, None)
+        if btn is not None:
+            try:
+                btn.setEnabled(enabled)
+            except Exception:
+                pass
+
+
+def _set_manual_task_busy(parent, busy: bool):
+    """设置手动任务忙碌标记，并同步退出按钮与后台 worker 状态"""
+    aorta_ui = getattr(parent, 'aorta_ui', None)
+    if aorta_ui is not None:
+        aorta_ui._seg_busy = busy
+        aorta_ui._cls_busy = busy
+    _set_exit_action_enabled(parent, not busy)
+    subsystem = _get_aorta_subsystem(parent)
+    if subsystem is not None:
+        subsystem.set_manual_busy(busy)
+
+
 def on_aorta_file_clicked(parent):
     """文件按钮：列出扫描目录下的病例，选择后加载 CHEST 数据"""
     scan_dir = _get_scan_dir(parent)
@@ -149,6 +204,26 @@ def on_aorta_file_clicked(parent):
     finally:
         QApplication.restoreOverrideCursor()
 
+    # 查询数据库是否已有该病例的分割+分类结果
+    app_manager = getattr(parent, 'app_manager', None)
+    aorta_db = getattr(app_manager, 'aorta_db', None)
+    stored = None
+    db_query_failed = False
+    if aorta_db is not None:
+        try:
+            stored = aorta_db.get_result(case.study_uid)
+        except Exception as e:
+            logging.exception("[AortaFunction] 查询主动脉历史结果失败")
+            db_query_failed = True
+            QMessageBox.warning(
+                parent,
+                "查询失败",
+                f"查询历史结果失败：\n{e}\n\n已中止自动结果判定流程，仅展示患者影像。"
+            )
+
+    if stored is not None and getattr(stored, 'metadata', None):
+        case.metadata = stored.metadata
+
     try:
         apply_aorta_case(parent, case)
     except Exception as e:
@@ -156,11 +231,42 @@ def on_aorta_file_clicked(parent):
         QMessageBox.critical(parent, "错误", f"初始化视图失败:\n{e}")
         return
 
-    QMessageBox.information(
+    if db_query_failed:
+        status_bar = getattr(parent, 'status_bar', None)
+        if status_bar is not None:
+            status_bar.showMessage("查询主动脉历史结果失败，已仅展示患者影像。")
+        return
+
+    if stored is not None:
+        try:
+            restore_aorta_stored_result(parent, case, stored)
+        except Exception as e:
+            logging.exception("[AortaFunction] 历史结果回显失败")
+            QMessageBox.warning(parent, "回显失败", f"加载历史结果失败:\n{e}")
+            return
+
+        status_bar = getattr(parent, 'status_bar', None)
+        if status_bar is not None:
+            status_bar.showMessage(
+                f"已加载 CHEST 数据并恢复历史分析结果：{case.folder_name}"
+            )
+        return
+
+    # 无历史结果：询问是否后台自动分割与分类
+    reply = QMessageBox.question(
         parent,
-        "成功",
-        f"成功加载 CHEST 数据\n病例文件夹: {case.folder_name}\n图像尺寸: {case.shape}"
+        "自动分割与分类",
+        f"该病例尚无主动脉分割与诊断结果：\n病例文件夹: {case.folder_name}\n\n"
+        f"是否进行后台自动分割与分类？",
+        QMessageBox.Yes | QMessageBox.No,
+        QMessageBox.Yes,
     )
+    if reply == QMessageBox.Yes:
+        _submit_manual_auto_analysis(parent, case)
+    else:
+        status_bar = getattr(parent, 'status_bar', None)
+        if status_bar is not None:
+            status_bar.showMessage("已加载患者数据，可手动点击“分割主动脉”/“疾病诊断”")
 
 
 def apply_aorta_case(parent, case):
@@ -188,10 +294,13 @@ def apply_aorta_case(parent, case):
     aorta_ui.study_dir = case.study_dir
     aorta_ui.folder_name = case.folder_name
     aorta_ui.metadata = case.metadata
+    aorta_ui.file_list = list(getattr(case, 'file_list', None) or [])
+    aorta_ui.seg_elapsed_seconds = 0.0
 
     if hasattr(aorta_ui, '_clear_diag_results'):
         aorta_ui._clear_diag_results()
     aorta_ui.classification_result = None
+    aorta_ui._unsaved_result = False
 
     for view in getattr(aorta_ui, 'single_views', {}).values():
         view.reset()
@@ -199,6 +308,131 @@ def apply_aorta_case(parent, case):
     clear_aorta_3d_views(parent)
     update_aorta_patient_info(parent, case.metadata)
     init_aorta_views(parent)
+    _set_manual_buttons_enabled(parent, True)
+
+
+def _get_result_handler(parent):
+    app_manager = getattr(parent, 'app_manager', None)
+    return getattr(app_manager, 'aorta_result_handler', None)
+
+
+def restore_aorta_stored_result(parent, case, stored):
+    """将数据库中的完整分割+分类结果恢复到当前主动脉页面"""
+    aorta_ui = parent.aorta_ui
+    mask = np.asarray(getattr(stored, 'mask', None))
+    if mask.ndim != 3:
+        raise ValueError(f"数据库 mask 维度错误: {mask.shape}")
+    if tuple(mask.shape) != tuple(case.data.shape):
+        raise ValueError(
+            f"数据库 mask 尺寸与当前 DICOM 不一致: mask={mask.shape}, dicom={case.data.shape}"
+        )
+
+    aorta_ui.mask_data = np.ascontiguousarray(mask.astype(np.uint8))
+    aorta_ui.mask_visible = True
+    aorta_ui.is_segmented = True
+    if getattr(stored, 'spacing', None) is not None:
+        aorta_ui.original_spacing = np.asarray(stored.spacing, dtype=float)
+    if getattr(stored, 'file_list', None):
+        aorta_ui.file_list = list(stored.file_list)
+
+    classification = getattr(stored, 'classification', None)
+    if classification is not None:
+        apply_aorta_diagnosis_result(aorta_ui, classification)
+    else:
+        aorta_ui.classification_result = None
+
+    z, y, x = aorta_ui.processed_data.shape if aorta_ui.processed_data is not None else case.data.shape
+    current_vox = [z // 2, y // 2, x // 2]
+    update_aorta_mpr_views(parent, current_vox)
+    QTimer.singleShot(0, lambda: update_aorta_3d_views(parent))
+    aorta_ui._unsaved_result = False
+    logging.info("[AortaFunction] 已从数据库恢复主动脉结果: study_uid=%s",
+                 getattr(stored, 'study_uid', '')[:40])
+
+
+def _apply_analysis_result_to_ui(parent, result):
+    """将后台分析结果（AortaSegResult）应用到当前手动分系统页面"""
+    aorta_ui = getattr(parent, 'aorta_ui', None)
+    if aorta_ui is None:
+        return
+    if getattr(aorta_ui, 'processed_data', None) is None:
+        return
+    if getattr(aorta_ui, 'study_uid', None) != getattr(result, 'study_uid', None):
+        return
+
+    mask = np.ascontiguousarray(np.asarray(result.mask).astype(np.uint8))
+    if tuple(mask.shape) != tuple(aorta_ui.processed_data.shape):
+        logging.warning("[AortaFunction] 后台结果 mask 尺寸与当前页面不一致，跳过界面更新")
+        return
+
+    aorta_ui.mask_data = mask
+    aorta_ui.mask_visible = True
+    aorta_ui.is_segmented = True
+    if getattr(result, 'spacing', None) is not None:
+        aorta_ui.original_spacing = np.asarray(result.spacing, dtype=float)
+    if getattr(result, 'file_list', None):
+        aorta_ui.file_list = list(result.file_list)
+    aorta_ui.seg_elapsed_seconds = float(getattr(result, 'elapsed_seconds', 0.0) or 0.0)
+
+    classification = getattr(result, 'classification', None)
+    if classification is not None:
+        apply_aorta_diagnosis_result(aorta_ui, classification)
+
+    z, y, x = aorta_ui.processed_data.shape
+    current_vox = [z // 2, y // 2, x // 2]
+    update_aorta_mpr_views(parent, current_vox)
+    QTimer.singleShot(0, lambda: update_aorta_3d_views(parent))
+
+
+def _submit_manual_auto_analysis(parent, case):
+    """手动选择“是”后，提交与主流程相同的后台分割+分类任务"""
+    app_manager = getattr(parent, 'app_manager', None)
+    subsystem = getattr(app_manager, 'aorta_subsystem', None)
+    if subsystem is None:
+        QMessageBox.warning(parent, "警告", "主动脉后台分析协调器未初始化")
+        return
+
+    if subsystem.is_any_busy():
+        QMessageBox.information(
+            parent,
+            "请稍候",
+            "主动脉后台分析正在运行，请等待完成后再提交自动分割与分类。"
+        )
+        return
+
+    study_uid = case.study_uid
+
+    def _on_success(result):
+        try:
+            _set_manual_buttons_enabled(parent, True)
+            _apply_analysis_result_to_ui(parent, result)
+        except Exception:
+            logging.exception("[AortaFunction] 手动后台分析结果更新界面失败")
+
+    def _on_error(stage, reason):
+        try:
+            _set_manual_buttons_enabled(parent, True)
+        except Exception:
+            pass
+        logging.info("[AortaFunction] 手动后台分析失败(%s): %s - %s",
+                     study_uid[:40] if study_uid else '', stage, reason)
+
+    submitted = subsystem.submit_manual_task(
+        study_uid=study_uid,
+        study_dir=case.study_dir,
+        file_list=case.file_list,
+        metadata=case.metadata,
+        folder_name=case.folder_name,
+        on_success=_on_success,
+        on_error=_on_error,
+    )
+    if submitted:
+        _set_manual_buttons_enabled(parent, False)
+        status_bar = getattr(parent, 'status_bar', None)
+        if status_bar is not None:
+            status_bar.showMessage("已提交后台自动分割与分类，正在分析中，请稍候...")
+    else:
+        QMessageBox.information(parent, "提示", "该病例已在后台分析中或已有结果。")
 
 
 def init_aorta_views(parent, vox=None):
@@ -276,6 +510,35 @@ def _build_mask_items(mask_data, plane, idx):
     return [{'mask': mask_slice.astype(np.uint8), 'slice_idx': idx, 'color': [255, 0, 0, 1]}]
 
 
+def _refresh_single_views(parent, pos_vox):
+    """统一刷新三个单视图的切片、掩码、滑块与十字线"""
+    aorta_ui = parent.aorta_ui
+    if aorta_ui.processed_data is None or not hasattr(aorta_ui, 'single_views'):
+        return
+
+    mask_data = getattr(aorta_ui, 'mask_data', None)
+    mask_visible = getattr(aorta_ui, 'mask_visible', True)
+    visible_mask = mask_data if mask_visible else None
+
+    for plane, view in aorta_ui.single_views.items():
+        if plane == 'axi':
+            idx = pos_vox[0]
+        elif plane == 'cor':
+            idx = pos_vox[1]
+        elif plane == 'sag':
+            idx = pos_vox[2]
+        else:
+            continue
+        slice_data = get_slice_fast(aorta_ui.processed_data, plane, idx)
+        mask_items = _build_mask_items(visible_mask, plane, idx)
+        view.set_slice(slice_data, plane, aorta_ui.processed_data, idx,
+                       masks_2D=mask_items, mask_3D=mask_data)
+        view.set_mask_visible(mask_visible)
+        view.set_crosshair(pos_vox)
+        if hasattr(view, 'set_window_info'):
+            view.set_window_info(aorta_ui.WW, aorta_ui.WL)
+
+
 def update_aorta_mpr_views(parent, pos_vox):
     """更新所有 MPR 视图的十字线和切片"""
     aorta_ui = parent.aorta_ui
@@ -311,9 +574,8 @@ def update_aorta_mpr_views(parent, pos_vox):
     for name, view in aorta_ui.mpr_views.items():
         if name in ('axi', 'cor', 'sag'):
             view.set_crosshair(pos_vox)
-    for view in aorta_ui.single_views.values():
-        view.set_crosshair(pos_vox)
 
+    _refresh_single_views(parent, pos_vox)
     aorta_ui.current_vox = pos_vox
 
 
@@ -367,18 +629,6 @@ def on_aorta_single_slice_changed(parent, plane, new_idx):
         current_vox[2] = new_idx
 
     update_aorta_mpr_views(parent, current_vox)
-
-    if aorta_ui.current_view_mode != 'mpr':
-        slice_data = get_slice_fast(aorta_ui.processed_data, plane, new_idx)
-        mask_data = getattr(aorta_ui, 'mask_data', None)
-        mask_visible = getattr(aorta_ui, 'mask_visible', True)
-        mask_items = _build_mask_items(mask_data if mask_visible else None, plane, new_idx)
-
-        view = aorta_ui.single_views[plane]
-        view.set_slice(slice_data, plane, aorta_ui.processed_data, new_idx,
-                       masks_2D=mask_items, mask_3D=mask_data)
-        view.set_mask_visible(mask_visible)
-        view.set_crosshair(current_vox)
 
 
 def on_aorta_zoom(parent, checked):
@@ -528,26 +778,7 @@ def on_aorta_mask(parent):
 
 def update_aorta_single_views(parent, pos_vox):
     """更新所有单视图的切片数据（用于窗宽窗位切换后刷新）"""
-    aorta_ui = parent.aorta_ui
-    if aorta_ui.processed_data is None:
-        return
-
-    mask_data = getattr(aorta_ui, 'mask_data', None)
-    mask_visible = getattr(aorta_ui, 'mask_visible', True)
-    for plane, view in aorta_ui.single_views.items():
-        if plane == 'axi':
-            idx = pos_vox[0]
-        elif plane == 'cor':
-            idx = pos_vox[1]
-        elif plane == 'sag':
-            idx = pos_vox[2]
-        else:
-            continue
-        slice_data = get_slice_fast(aorta_ui.processed_data, plane, idx)
-        mask_items = _build_mask_items(mask_data if mask_visible else None, plane, idx)
-        view.set_slice(slice_data, plane, aorta_ui.processed_data, idx,
-                       masks_2D=mask_items, mask_3D=mask_data)
-        view.set_window_info(aorta_ui.WW, aorta_ui.WL)
+    _refresh_single_views(parent, pos_vox)
 
 
 def update_aorta_patient_info(parent, metadata):
@@ -579,6 +810,9 @@ def on_aorta_segmentation(parent):
         QMessageBox.warning(parent, "警告", "请先加载图像数据！")
         return
 
+    if not _check_aorta_idle(parent):
+        return
+
     spacing = getattr(aorta_ui, 'original_spacing', np.array([1.0, 1.0, 1.0]))
     try:
         mode_desc = get_seg_mode_description(aorta_ui.data, spacing)
@@ -600,6 +834,8 @@ def on_aorta_segmentation(parent):
     progress_dlg.setValue(0)
     progress_dlg.setCancelButton(None)
 
+    seg_started = time.time()
+    _set_manual_task_busy(parent, True)
     thread = AortaSegmentationThread(aorta_ui.data, spacing, parent)
     aorta_ui._seg_thread = thread
 
@@ -612,7 +848,24 @@ def on_aorta_segmentation(parent):
     def on_finished(mask):
         progress_dlg.close()
         aorta_ui._seg_thread = None
-        if mask is None:
+        _set_manual_task_busy(parent, False)
+        handler = _get_result_handler(parent)
+
+        # 分割完成即校验空/非法 mask，失败归为分割失败
+        mask_ok, mask_reason = validate_aorta_mask(mask)
+        if not mask_ok:
+            logging.error("[AortaFunction] 手动分割结果无效: %s", mask_reason)
+            if handler is not None:
+                handler.handle_failure(
+                    study_uid=getattr(aorta_ui, 'study_uid', None),
+                    folder_name=getattr(aorta_ui, 'folder_name', None),
+                    stage="分割失败",
+                    reason=mask_reason,
+                    source='manual',
+                    metadata=getattr(aorta_ui, 'metadata', None),
+                )
+            else:
+                QMessageBox.critical(parent, "分割失败", f"分割结果无效：\n{mask_reason}")
             return
 
         mask = np.ascontiguousarray(mask.astype(np.uint8))
@@ -621,10 +874,12 @@ def on_aorta_segmentation(parent):
         aorta_ui.mask_data = mask
         aorta_ui.mask_visible = True
         aorta_ui.is_segmented = True
+        aorta_ui.seg_elapsed_seconds = time.time() - seg_started
         # 新的分割结果意味着旧分类结果失效，清空诊断显示
         if hasattr(aorta_ui, '_clear_diag_results'):
             aorta_ui._clear_diag_results()
         aorta_ui.classification_result = None
+        aorta_ui._unsaved_result = True
 
         current_vox = getattr(aorta_ui, 'current_vox', None)
         if current_vox is None and aorta_ui.processed_data is not None:
@@ -634,11 +889,37 @@ def on_aorta_segmentation(parent):
             update_aorta_mpr_views(parent, current_vox)
 
         QTimer.singleShot(0, lambda: update_aorta_3d_views(parent))
-        QMessageBox.information(parent, "完成", "主动脉分割完成！")
+
+        if handler is not None:
+            metadata = getattr(aorta_ui, 'metadata', {}) or {}
+            case_info = {
+                'study_uid': getattr(aorta_ui, 'study_uid', None),
+                'folder_name': getattr(aorta_ui, 'folder_name', None),
+                'study_dir': getattr(aorta_ui, 'study_dir', None),
+                'file_list': getattr(aorta_ui, 'file_list', []),
+                'metadata': metadata,
+                'patient_id': metadata.get('PatientID', 'N/A') if isinstance(metadata, dict) else 'N/A',
+            }
+            handler.handle_manual_segmentation_only(case_info)
+        else:
+            QMessageBox.information(parent, "完成", "主动脉分割完成！")
 
     def on_error(err_msg):
         progress_dlg.close()
         aorta_ui._seg_thread = None
+        _set_manual_task_busy(parent, False)
+        handler = _get_result_handler(parent)
+        if handler is not None:
+            handler.handle_failure(
+                study_uid=getattr(aorta_ui, 'study_uid', None),
+                folder_name=getattr(aorta_ui, 'folder_name', None),
+                stage="分割失败",
+                reason=err_msg,
+                source='manual',
+                metadata=getattr(aorta_ui, 'metadata', None),
+            )
+            return
+
         failure_logger = get_aorta_failure_logger()
         failure_logger.record_failure(
             study_uid=getattr(aorta_ui, 'study_uid', None),
@@ -708,6 +989,9 @@ def on_aorta_diagnose(parent):
         QMessageBox.warning(parent, "警告", "请先加载图像数据！")
         return
 
+    if not _check_aorta_idle(parent):
+        return
+
     if not getattr(aorta_ui, 'is_segmented', False) or getattr(aorta_ui, 'mask_data', None) is None:
         QMessageBox.information(
             parent,
@@ -722,6 +1006,7 @@ def on_aorta_diagnose(parent):
     progress_dlg.setMinimumDuration(0)
     progress_dlg.setCancelButton(None)
 
+    _set_manual_task_busy(parent, True)
     thread = AortaClassificationThread(aorta_ui.data, aorta_ui.mask_data, parent)
     aorta_ui._cls_thread = thread
 
@@ -732,6 +1017,7 @@ def on_aorta_diagnose(parent):
     def on_finished(result):
         progress_dlg.close()
         aorta_ui._cls_thread = None
+        _set_manual_task_busy(parent, False)
         apply_aorta_diagnosis_result(aorta_ui, result)
         logger.info(
             "[AortaFunction] 疾病诊断完成: predicted=%s (p0=%.3f, p1=%.3f, p2=%.3f)",
@@ -741,9 +1027,44 @@ def on_aorta_diagnose(parent):
             float(_get_result_value(result, 'prob_class_2', 0.0)),
         )
 
+        # 手动分割+分类均完成后构造完整结果并入库
+        handler = _get_result_handler(parent)
+        if handler is not None and getattr(aorta_ui, 'mask_data', None) is not None:
+            metadata = getattr(aorta_ui, 'metadata', {}) or {}
+            if not isinstance(metadata, dict):
+                metadata = {}
+            seg_result = AortaSegResult(
+                study_uid=str(getattr(aorta_ui, 'study_uid', '') or metadata.get('StudyInstanceUID', '') or ''),
+                series_uid=str(getattr(aorta_ui, 'series_uid', '') or metadata.get('SeriesInstanceUID', '') or ''),
+                study_dir=str(getattr(aorta_ui, 'study_dir', '') or ''),
+                folder_name=str(getattr(aorta_ui, 'folder_name', '') or ''),
+                metadata=metadata,
+                spacing=getattr(aorta_ui, 'original_spacing', np.array([1.0, 1.0, 1.0])),
+                mask=np.ascontiguousarray(aorta_ui.mask_data.astype(np.uint8)),
+                elapsed_seconds=float(getattr(aorta_ui, 'seg_elapsed_seconds', 0.0) or 0.0),
+                classification=result,
+                cls_elapsed_seconds=float(_get_result_value(result, 'elapsed_seconds', 0.0) or 0.0),
+                file_list=list(getattr(aorta_ui, 'file_list', []) or []),
+            )
+            saved_ok = handler.handle_success(seg_result, source='manual')
+            aorta_ui._unsaved_result = not bool(saved_ok)
+
     def on_error(err_msg):
         progress_dlg.close()
         aorta_ui._cls_thread = None
+        _set_manual_task_busy(parent, False)
+        handler = _get_result_handler(parent)
+        if handler is not None:
+            handler.handle_failure(
+                study_uid=getattr(aorta_ui, 'study_uid', None),
+                folder_name=getattr(aorta_ui, 'folder_name', None),
+                stage="分类失败",
+                reason=err_msg,
+                source='manual',
+                metadata=getattr(aorta_ui, 'metadata', None),
+            )
+            return
+
         failure_logger = get_aorta_failure_logger()
         failure_logger.record_failure(
             study_uid=getattr(aorta_ui, 'study_uid', None),

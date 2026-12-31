@@ -7,7 +7,7 @@
 import logging
 import numpy as np
 from PyQt5.QtCore import Qt
-from PyQt5 import QtCore, QtGui, QtWidgets
+from PyQt5 import QtCore, QtWidgets
 from PyQt5.QtWidgets import QMenu, QStackedWidget, QGridLayout, QVBoxLayout, QHBoxLayout, QLabel, QSizePolicy, QWidget, QFileDialog, QMessageBox
 from StyleManager import results_frame_style, patient_label_style, interact_button_style
 from Aorta_mpr_view import MPRView, SingleView
@@ -39,12 +39,17 @@ class Ui_AortaMainWidget(object):
         self._signals_connected = False
         self._seg_thread = None
         self._cls_thread = None
+        self._seg_busy = False
+        self._cls_busy = False
+        self._unsaved_result = False
         self.classification_result = None
         self.study_uid = None
         self.series_uid = None
         self.study_dir = None
         self.folder_name = None
         self.metadata = {}
+        self.file_list = []
+        self.seg_elapsed_seconds = 0.0
 
     def setupUi(self, aorta_main_widget, main_window=None):
         """
@@ -210,9 +215,16 @@ class Ui_AortaMainWidget(object):
 
         # 标题
         self.patients_title = QtWidgets.QLabel("患者信息", frame_patients)
-        self.patients_title.setStyleSheet(results_frame_style())
+        self.patients_title.setObjectName("patients_title")
+        self.patients_title.setStyleSheet(
+            results_frame_style() + """
+            QLabel#patients_title {
+                font-size: 1.56em;
+                font-weight: bold;
+            }
+            """
+        )
         self.patients_title.setAlignment(QtCore.Qt.AlignCenter)
-        self.patients_title.setFont(QtGui.QFont("Microsoft YaHei", 14, QtGui.QFont.Bold))
         v_layout.addWidget(self.patients_title, 1)
 
         # 网格布局（两行两列）
@@ -304,13 +316,18 @@ class Ui_AortaMainWidget(object):
         self.toolButton_diag_mode.setObjectName("toolButton_diag_mode")
         self.toolButton_diag_mode.setStyleSheet("""
             #toolButton_diag_mode {
-                background: #3a3a3a;
-                border: 0.1em solid #902e30;
+                background: #4E5D6C;
+                border: 0.1em solid #6B7C8C;
                 border-radius: 0.2em;
-                color: red;
-                font-size: 12pt;
+                color: #FFD166;
+                font-size: 1.33em;
                 font-weight: bold;
                 margin: 0.1em;
+            }
+            #toolButton_diag_mode:disabled {
+                background: #4E5D6C;
+                border: 0.1em solid #6B7C8C;
+                color: #FFD166;
             }
         """)
         self.toolButton_diag_mode.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
@@ -385,7 +402,7 @@ class Ui_AortaMainWidget(object):
                 border: 0.1em solid #555;
                 border-radius: 0;
                 color: #ddd;
-                font-size: 16pt;
+                font-size: 1.78em;
                 font-weight: bold;
                 padding: 0.2em;
             }
@@ -415,11 +432,11 @@ class Ui_AortaMainWidget(object):
         self.label_disease_type.setObjectName("label_disease_type")
         self.label_disease_type.setStyleSheet("""
             #label_disease_type {
-                background: #3a3a3a;
-                border: none;
+                background: #6E6E6E;
+                border: 0.05em solid #8A8A8A;
                 border-radius: 0;
-                color: #ddd;
-                font-size: 12pt;
+                color: #FFFFFF;
+                font-size: 1.33em;
                 font-weight: bold;
                 padding: 0.2em;
             }
@@ -432,11 +449,11 @@ class Ui_AortaMainWidget(object):
         self.label_pred_value.setObjectName("label_pred_value")
         self.label_pred_value.setStyleSheet("""
             #label_pred_value {
-                background: #3a3a3a;
-                border: none;
+                background: #6E6E6E;
+                border: 0.05em solid #8A8A8A;
                 border-radius: 0;
-                color: #ddd;
-                font-size: 12pt;
+                color: #FFFFFF;
+                font-size: 1.33em;
                 font-weight: bold;
                 padding: 0.2em;
             }
@@ -480,7 +497,7 @@ class Ui_AortaMainWidget(object):
         """
         frame = QtWidgets.QFrame(parent)
         frame.setObjectName("frame_disease_names")
-        frame.setStyleSheet("border: 0.1em solid #444;")
+        frame.setStyleSheet("border: 0.1em solid #8A8A8A;")
         frame.setFrameShape(QtWidgets.QFrame.StyledPanel)
         frame.setFrameShadow(QtWidgets.QFrame.Raised)
 
@@ -493,11 +510,11 @@ class Ui_AortaMainWidget(object):
         self.label_name_A.setObjectName("label_name_A")
         self.label_name_A.setStyleSheet("""
             #label_name_A {
-                background: #3a3a3a;
+                background: #9E9E9E;
                 border: none;
                 border-radius: 0;
-                color: #ddd;
-                font-size: 12pt;
+                color: #1F1F1F;
+                font-size: 1.33em;
                 font-weight: bold;
                 padding: 0.2em;
             }
@@ -511,11 +528,11 @@ class Ui_AortaMainWidget(object):
         self.label_name_B.setObjectName("label_name_B")
         self.label_name_B.setStyleSheet("""
             #label_name_B {
-                background: #3a3a3a;
+                background: #9E9E9E;
                 border: none;
                 border-radius: 0;
-                color: #ddd;
-                font-size: 12pt;
+                color: #1F1F1F;
+                font-size: 1.33em;
                 font-weight: bold;
                 padding: 0.2em;
             }
@@ -529,11 +546,11 @@ class Ui_AortaMainWidget(object):
         self.label_name_aneurysm.setObjectName("label_name_aneurysm")
         self.label_name_aneurysm.setStyleSheet("""
             #label_name_aneurysm {
-                background: #3a3a3a;
+                background: #9E9E9E;
                 border: none;
                 border-radius: 0;
-                color: #ddd;
-                font-size: 12pt;
+                color: #1F1F1F;
+                font-size: 1.33em;
                 font-weight: bold;
                 padding: 0.2em;
             }
@@ -552,7 +569,7 @@ class Ui_AortaMainWidget(object):
         """
         frame = QtWidgets.QFrame(parent)
         frame.setObjectName("frame_prob_values")
-        frame.setStyleSheet("border: 0.1em solid #444;")
+        frame.setStyleSheet("border: 0.1em solid #8A8A8A;")
         frame.setFrameShape(QtWidgets.QFrame.StyledPanel)
         frame.setFrameShadow(QtWidgets.QFrame.Raised)
 
@@ -565,11 +582,11 @@ class Ui_AortaMainWidget(object):
         self.label_prob_A.setObjectName("label_prob_A")
         self.label_prob_A.setStyleSheet("""
             #label_prob_A {
-                background: #2a2a2a;
-                border: 0.1em solid #444;
+                background: #BDBDBD;
+                border: 0.1em solid #8A8A8A;
                 border-radius: 0;
-                color: #e74c3c;
-                font-size: 12pt;
+                color: #B03A3A;
+                font-size: 1.33em;
                 font-weight: bold;
                 padding: 0.2em;
             }
@@ -583,11 +600,11 @@ class Ui_AortaMainWidget(object):
         self.label_prob_B.setObjectName("label_prob_B")
         self.label_prob_B.setStyleSheet("""
             #label_prob_B {
-                background: #2a2a2a;
-                border: 0.1em solid #444;
+                background: #BDBDBD;
+                border: 0.1em solid #8A8A8A;
                 border-radius: 0;
-                color: #e74c3c;
-                font-size: 12pt;
+                color: #B03A3A;
+                font-size: 1.33em;
                 font-weight: bold;
                 padding: 0.2em;
             }
@@ -601,11 +618,11 @@ class Ui_AortaMainWidget(object):
         self.label_prob_aneurysm.setObjectName("label_prob_aneurysm")
         self.label_prob_aneurysm.setStyleSheet("""
             #label_prob_aneurysm {
-                background: #2a2a2a;
-                border: 0.1em solid #444;
+                background: #BDBDBD;
+                border: 0.1em solid #8A8A8A;
                 border-radius: 0;
-                color: #e74c3c;
-                font-size: 12pt;
+                color: #B03A3A;
+                font-size: 1.33em;
                 font-weight: bold;
                 padding: 0.2em;
             }
@@ -636,11 +653,11 @@ class Ui_AortaMainWidget(object):
         self.label_summary_title.setObjectName("label_summary_title")
         self.label_summary_title.setStyleSheet("""
             #label_summary_title {
-                background: #3a3a3a;
-                border: 0.1em solid #555;
+                background: #6E6E6E;
+                border: 0.1em solid #8A8A8A;
                 border-radius: 0;
-                color: #ddd;
-                font-size: 12pt;
+                color: #FFFFFF;
+                font-size: 1.33em;
                 font-weight: bold;
                 padding: 0.2em;
             }
@@ -654,12 +671,12 @@ class Ui_AortaMainWidget(object):
         self.label_summary_value.setObjectName("label_summary_value")
         self.label_summary_value.setStyleSheet("""
             #label_summary_value {
-                background: #2a2a2a;
-                border: 0.1em solid #444;
+                background: #C7C7C7;
+                border: 0.1em solid #8A8A8A;
                 border-radius: 0;
                 color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
                                         stop:0 #3498db, stop:1 #2980b9);
-                font-size: 12pt;
+                font-size: 1.33em;
                 font-weight: bold;
                 padding: 0.2em;
             }

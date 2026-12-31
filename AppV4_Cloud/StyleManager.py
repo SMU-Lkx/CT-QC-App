@@ -459,3 +459,74 @@ def single_container_style():
            margin: 0.1em;
            padding: 0.1em;
            """
+
+######## Aorta 分系统 ########
+# -------- 主动脉结果滑窗外框 --------
+def aorta_slide_window_style():
+    return """
+           AortaSlideWindow {
+               background-color: rgba(240, 248, 255, 230);
+               border: 0.4em solid #1E90FF;
+               border-radius: 0.9em;
+               padding: 0.8em;
+           }
+           QLabel#aorta_slide_title {
+               background: transparent;
+               border: none;
+               color: #16324f;
+               font-size: 1.25em;
+               font-weight: bold;
+           }
+           """
+
+# -------- 主动脉结果滑窗表格（浅蓝/灰交替） --------
+def aorta_slide_table_style():
+    return """
+           QTableWidget#aorta_slide_table {
+               background-color: #D9D9D9;
+               color: #1b1b1b;
+               gridline-color: #B8C7D9;
+               border: 0.08em solid #4682b4;
+               border-radius: 0.2em;
+               font-size: 0.95em;
+               font-weight: bold;
+               selection-background-color: #A2B5CD;
+               selection-color: white;
+           }
+           QTableWidget#aorta_slide_table::item {
+               padding: 0.08em 0.2em;
+           }
+           QTableWidget#aorta_slide_table QHeaderView::section {
+               background-color: #A2B5CD;
+               color: white;
+               font-size: 0.95em;
+               font-weight: bold;
+               border: none;
+               padding: 0.25em 0.2em;
+           }
+           """
+
+# -------- 主动脉结果滑窗按钮 --------
+def aorta_slide_button_style():
+    return """
+           QPushButton {
+               background-color: white;
+               color: red;
+               font-size: 1em;
+               font-weight: bold;
+               padding: 0.3em 0.5em;
+               border: 0.06em solid gray;
+               border-radius: 0.4em;
+               background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                                           stop:0 white, stop:1 lightgray);
+               min-height: 1.8em;
+               min-width: 0em;
+           }
+           QPushButton:hover {
+               background-color: #f0f0f0;
+           }
+           QPushButton:pressed {
+               background-color: #dcdcdc;
+               border: 0.08em solid #aaa;
+           }
+           """
