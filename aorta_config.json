@@ -1,0 +1,10 @@
+{
+  "aorta_package_dir": "C:/Users/lkx/Desktop/CTQualityControlApp/AortaNCCT",
+  "weights_root": "C:/Users/lkx/Desktop/CTQualityControlApp/AortaNCCT/weights",
+  "device": "cpu",
+  "positive_threshold": 0.3,
+  "torch_num_threads": 2,
+  "fg_threshold": -500,
+  "crop_xy_fraction": 0.35,
+  "crop_z_fraction": 0.6
+}
